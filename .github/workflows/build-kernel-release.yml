@@ -541,13 +541,14 @@ jobs:
       ksun_ver: ${{ steps.build-stat.outputs.ksu_version }}
       ksu_ver: ${{ steps.build-stat.outputs.ksu_version }}
     steps:
-      - name: 📥 Checkout Code (to access manifests/)
+      - name: 📥 Checkout Code (to access manifests/ & build-kernel action)
         uses: actions/checkout@v6
         with:
           repository: WildKernels/OnePlus_KernelSU_SUSFS
           ref: main
           sparse-checkout: |
             manifests/
+            .github/actions/build-kernel/
           sparse-checkout-cone-mode: false
 
       - name: 🧹 Emergency Disk Cleanup
@@ -648,9 +649,54 @@ jobs:
         run: |
           echo "config_json=$(jq -nc --argjson m '${{ toJSON(matrix) }}' '$m | del(.ksu_type, .ksu_hash, .ksu_resolved_hash, .susfs_resolved_hash)')" >> "$GITHUB_OUTPUT"
 
+      - name: 🩹 Patch build-kernel action (BBG & ccache)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          import pathlib, re
+
+          p = pathlib.Path(".github/actions/build-kernel/action.yml")
+          text = p.read_text(encoding="utf-8")
+
+          # 1. Set upstream repo/ref explicitly since local composite actions have empty github.action_repository/ref
+          text, n1 = re.subn(r'^([ \t]*ACTION_REPO_VAL:).*$', r'\1 WildKernels/OnePlus_KernelSU_SUSFS', text, count=1, flags=re.M)
+          text, n2 = re.subn(r'^([ \t]*ACTION_REF_VAL:).*$', r'\1 main', text, count=1, flags=re.M)
+          assert n1 == 1 and n2 == 1, f"Failed to patch ACTION_REPO_VAL/ACTION_REF_VAL ({n1}, {n2})"
+
+          # 2. Guard BBG efisp/abl patch: fall back to Baseband-guard commit 028ff7f only if latest main conflicts
+          bbg_pat = re.compile(
+              r'^([ \t]*)(patch -p1 < "\$KERNEL_PATCHES_FOLDER/common/bbg/0001-Enable-abl-and-efisp-flashing-for-efisp-exploit-devices\.patch")$',
+              flags=re.M,
+          )
+          def bbg_repl(m):
+              ind, cmd = m.group(1), m.group(2)
+              return (
+                  f'{ind}if ! patch --dry-run --forward --batch -p1 < "$KERNEL_PATCHES_FOLDER/common/bbg/0001-Enable-abl-and-efisp-flashing-for-efisp-exploit-devices.patch" >/dev/null 2>&1; then\n'
+                  f'{ind}  echo "⚠️ BBG patch conflict on latest main, pinning Baseband-guard to 028ff7f..."\n'
+                  f'{ind}  git -C Baseband-guard checkout -f 028ff7f 2>/dev/null || {{ git -C Baseband-guard fetch --unshallow 2>/dev/null || git -C Baseband-guard fetch origin main; git -C Baseband-guard checkout -f 028ff7f; }}\n'
+                  f'{ind}fi\n'
+                  f'{ind}{cmd}'
+              )
+          text, n3 = bbg_pat.subn(bbg_repl, text, count=1)
+          print(f"Patched ACTION_REPO/REF: {n1}/{n2}, BBG fallback: {n3}")
+
+          # 3. Make ccache.log copy non-fatal when CCACHE_LOGFILE is empty
+          text, n4 = re.subn(
+              r'^([ \t]*)(cp ".*CCACHE_LOGFILE.*" "\$CCACHE_DIR")$',
+              r'\1\2 2>/dev/null || true',
+              text,
+              count=1,
+              flags=re.M,
+          )
+          print(f"Patched ccache cp guard: {n4}")
+
+          p.write_text(text, encoding="utf-8")
+          PYEOF
+
       - name: 🔨 Build Kernel
         id: build
-        uses: WildKernels/OnePlus_KernelSU_SUSFS/.github/actions/build-kernel@main
+        uses: ./.github/actions/build-kernel
         with:
           op_config_json: ${{ steps.prepare_config.outputs.config_json }}
           ksu_type: ${{ matrix.ksu_type }}
