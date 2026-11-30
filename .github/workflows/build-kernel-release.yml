@@ -625,10 +625,9 @@ jobs:
               echo "$setting" >> "$GITHUB_ENV"
             done
 
-            if [ "${{ inputs.debug }}" == "true" ]; then
-              export "CCACHE_LOGFILE=$CCACHE_LOG"
-              echo "CCACHE_LOGFILE=$CCACHE_LOG" >> "$GITHUB_ENV"
-            fi
+            touch "$CCACHE_LOG"
+            export "CCACHE_LOGFILE=$CCACHE_LOG"
+            echo "CCACHE_LOGFILE=$CCACHE_LOG" >> "$GITHUB_ENV"
 
             if ccache --help 2>&1 | grep -q 'depend_mode'; then
               export CCACHE_DEPEND=true
